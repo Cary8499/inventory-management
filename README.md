@@ -1,6 +1,6 @@
 # Cafe Inventory Management
 
-Convert completed sales into raw-material requirements, deduct the quantities from SQLite inventory, and record the deductions. Custom cake orders follow a separate workflow. The project requires Python 3.8 or later and uses the standard library.
+Convert completed cafe sales into raw-material requirements, deduct the quantities from SQLite inventory, and record the deductions. The project requires Python 3.8 or later and uses the standard library.
 
 ## Local demo
 
@@ -14,7 +14,7 @@ python inventory.py --db demo.sqlite3 post-sale examples/order.json
 python inventory.py --db demo.sqlite3 stock
 ```
 
-For real sales, initialize a separate database and pass the team's `cafe_raw_material_master.csv` and `cafe_recipe_bom.csv` to `load-catalog`. Import physical counts as `material_id,quantity` in the material's `Base Unit`. The `load-stock` command adds opening balances only. If a balance already exists for any row in the file, the import rolls back. Materials awaiting a physical count show a `null` balance.
+For real sales, initialize a separate database and pass the team-maintained `cafe_raw_material_master.csv` and `cafe_recipe_bom.csv` to `load-catalog`. The cafe master retains materials used by the cafe menu, along with cafe supplies and ingredients awaiting recipe mapping. Import physical counts as `material_id,quantity` in the material's `Base Unit`. The `load-stock` command adds opening balances only. If a balance already exists for any row in the file, the import rolls back. Materials awaiting a physical count show a `null` balance.
 
 ## Sales integration
 
@@ -41,13 +41,12 @@ The response returns each material's `material_id`, `unit`, `deducted`, and `bal
 
 | CSV pair | Materials | Menu items | BOM rows |
 | --- | ---: | ---: | ---: |
-| Team catalog (`cafe_raw_material_master.csv` and `cafe_recipe_bom.csv`) | 137 | 29 | 97 |
+| Cafe catalog (`cafe_raw_material_master.csv` and `cafe_recipe_bom.csv`) | 131 | 29 | 97 |
 | Separate beverage catalog (`Raw Material Table/raw_materials_master.csv` and `drink_recipe_bom.csv`) | 13 | 12 | 34 |
 | Repository demo (`examples/materials.csv` and `examples/recipes.csv`) | 4 | 2 | 5 |
 
-All BOM material IDs resolve within their own catalog. Each pair has positive recipe quantities, unique material IDs, and unique menu-item/material combinations. The team BOM uses 52 of the 137 master records.
+All BOM material IDs resolve within their own catalog. Each pair has positive recipe quantities, unique material IDs, and unique menu-item/material combinations. The cafe BOM uses 52 of the 131 master records.
 
 - **Lettuce (`RM-VG14`).** Ham & Cheese Sandwich uses 1 oz per serving, while inventory counts heads. Confirm usable ounces per head or align the units before posting this item. The other 21 unit differences in the team BOM are supported oz-to-lb conversions.
 - **Ingredient choices.** Some recipe rows describe alternatives under a single material ID. For example, Nutella Croissant deducts dulce de leche, Bombon deducts dulce de leche even though the row also mentions condensed milk, and Ham & Cheese Sandwich deducts mozzarella even though the row also mentions Swiss. Confirm the ingredients actually used for these items and the bread or pastry options for the breakfast, ham, turkey, and chicken salad sandwiches. Deductions follow the material ID.
 - **Source selection.** The separate beverage catalog uses different IDs and packaging rules. For example, its Espresso includes a 12 oz cup and lid, while the team catalog specifies a 4 oz cup. This project uses the team catalog's schema.
-- **Source encoding.** The team material master reads as Windows-1252 and contains damaged punctuation in the notes for sliced ham, cilantro, and lettuce. The affected notes are outside the fields used for deductions.
