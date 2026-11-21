@@ -1,5 +1,5 @@
-Material ID,Item Name,Base Unit
-RM-ES01,Espresso beans,oz
-RM-ES03,Espresso cups,piece
-RM-PK04,Hot cups,piece
-RM-PK06,Lids,piece
+Material ID,Item Name,Base Unit,Pack Qty,Lead Time Days,Shelf Life,Recommended Inventory Policy
+RM-ES01,Espresso beans,oz,16,3,60 days,Continuous Review (ROP)
+RM-ES03,Espresso cups,piece,10,2,365 days,Periodic Review (P-Model)
+RM-PK04,Hot cups,piece,10,2,365 days,Visual Red Line
+RM-PK06,Lids,piece,10,2,365 days,Visual Two-Bin

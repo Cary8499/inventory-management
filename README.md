@@ -37,6 +37,33 @@ The response returns each material's `material_id`, `unit`, `deducted`, and `bal
 - A single SQLite write transaction checks for repeats and commits the order and deductions. An unknown menu item, missing opening balance, insufficient stock, or unsupported unit conversion rolls back the whole order.
 - Refunds, cancellations, replenishment, and count adjustments are outside the completed-sales interface.
 
+## Replenishment planning
+
+After running the sales demo, run the planner against the same database. The four example materials demonstrate the four policies using illustrative assumptions.
+
+```powershell
+python replenishment.py --db demo.sqlite3 --materials examples/materials.csv --settings examples/replenishment.json --as-of 2026-11-22
+```
+
+The planner reads the active BOM and current stock from SQLite, and policy, pack size, lead time, and shelf life from the supplied cafe material master. It returns suggested quantities in base units and whole supplier packs for the materials in that master. It leaves inventory and purchase orders untouched. In Python, use `replenishment.plan_replenishment(database, materials_csv, settings, as_of)` with a `datetime.date` for `as_of`.
+
+| Material policy | Trigger | Order-up-to quantity |
+| --- | --- | --- |
+| Continuous Review (ROP) | Inventory position at or below daily demand × lead time + safety stock | Reorder point + daily demand × order cycle |
+| Periodic Review (P-Model) | Review date reached and inventory position below target | Daily demand × (lead time + review interval) + safety stock |
+| Visual Red Line | On-hand stock at or below the configured red line | Red line + one supplier pack |
+| Visual Two-Bin | On-hand stock at or below one bin | Two bins, with one supplier pack per bin by default |
+
+Inventory position is on-hand stock plus the open purchase quantity entered as `on_order` (zero when omitted). Recommendations round up to whole packs. With a positive demand estimate and a known shelf life, the planner caps the recommendation at the number of packs expected to sell through before expiry, accounting for estimated stock at receipt. Shelf-life ranges use the lower bound. This calculation uses aggregate balances and a constant daily forecast. Batch expiry dates require separate tracking. When the cap rules out a full pack, the report returns `pack_exceeds_shelf_life_limit`.
+
+### Update the inputs
+
+- **Material master and BOM.** Run `load-catalog` with the revised CSV pair before planning. Pass the same material master to `--materials`. Existing stock and posted sales are kept. Material ID or base-unit changes require an explicit inventory migration. Policy-only edits in the master take effect the next time the planner reads it.
+- **Sales forecast.** Set `daily_menu_sales` to expected daily units by exact BOM menu name. Include every applicable menu item for a complete forecast. The planner expands those rates through the BOM and sums shared materials. Use a per-material `daily_demand` override for supplies or when a direct forecast is available. Quantities use the material's base unit.
+- **Policy parameters.** Set shared assumptions in `defaults` and individual overrides in `materials`, keyed by material ID. Configure `safety_stock_days` or a fixed `safety_stock`, `order_cycle_days` for ROP, and `review_interval_days` plus `next_review_date` for periodic review. Advance `next_review_date` after each completed review.
+- **Visual policies and supplier terms.** Set `red_line_quantity` or override `bin_quantity`. The material master provides the default strategy and supplier terms. Override `strategy` using `rop`, `periodic`, `red_line`, or `two_bin`, or override `pack_quantity`, `lead_time_days`, and `shelf_life_days` per material.
+- **Input gaps.** Missing counts, parameters, or required unit conversions produce `needs_input` with a reason for the affected material. A periodic item ahead of its review date returns `review_not_due`.
+
 ## Catalog audit
 
 | CSV pair | Materials | Menu items | BOM rows |
