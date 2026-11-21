@@ -33,26 +33,27 @@ The response returns each material's `material_id`, `unit`, `deducted`, and `bal
 
 - `material` stores material IDs, names, and inventory units. `recipe` stores each menu item's materials, quantities per serving, and recipe units.
 - `stock` stores current material balances. `sale` stores posted orders and deduction details by source and order ID.
+- `stock_count` stores submitted count batches, prior balances, and the alerts returned at submission.
 - Multiply each recipe quantity by the number of units sold, convert to the inventory unit, and sum the requirements by material ID across the order. For weights, 16 oz equals 1 lb.
 - A single SQLite write transaction checks for repeats and commits the order and deductions. An unknown menu item, missing opening balance, insufficient stock, or unsupported unit conversion rolls back the whole order.
-- Refunds, cancellations, replenishment, and count adjustments are outside the completed-sales interface.
+- Refunds and cancellations are outside the completed-sales interface. Physical counts use the separate workflow below.
 
 ## Replenishment planning
 
-After running the sales demo, run the planner against the same database. The four example materials demonstrate the four policies using illustrative assumptions.
+After running the sales demo, run the planner against the same database. The example uses illustrative assumptions.
 
 ```powershell
 python replenishment.py --db demo.sqlite3 --materials examples/materials.csv --settings examples/replenishment.json --as-of 2026-11-22
 ```
 
-The planner reads the active BOM and current stock from SQLite, and policy, pack size, lead time, and shelf life from the supplied cafe material master. It returns suggested quantities in base units and whole supplier packs for the materials in that master. It leaves inventory and purchase orders untouched. In Python, use `replenishment.plan_replenishment(database, materials_csv, settings, as_of)` with a `datetime.date` for `as_of`.
+The planner reads the active BOM and current stock from SQLite, and policy, pack size, lead time, and shelf life from the supplied cafe material master. For continuous review, it returns suggested quantities in base units and whole supplier packs. In Python, use `replenishment.plan_replenishment(database, materials_csv, settings, as_of)` with a `datetime.date` for `as_of`.
 
 | Material policy | Trigger | Order-up-to quantity |
 | --- | --- | --- |
 | Continuous Review (ROP) | Inventory position at or below daily demand × lead time + safety stock | Reorder point + daily demand × order cycle |
-| Periodic Review (P-Model) | Review date reached and inventory position below target | Daily demand × (lead time + review interval) + safety stock |
-| Visual Red Line | On-hand stock at or below the configured red line | Red line + one supplier pack |
-| Visual Two-Bin | On-hand stock at or below one bin | Two bins, with one supplier pack per bin by default |
+| Periodic Review (P-Model) | Staff submits a physical count below the configured threshold | Staff reviews the low-stock alert |
+| Visual Red Line | Staff checks the shelf marker | Managed on site |
+| Visual Two-Bin | Staff checks the reserve bin | Managed on site |
 
 Inventory position is on-hand stock plus the open purchase quantity entered as `on_order` (zero when omitted). Recommendations round up to whole packs. With a positive demand estimate and a known shelf life, the planner caps the recommendation at the number of packs expected to sell through before expiry, accounting for estimated stock at receipt. Shelf-life ranges use the lower bound. This calculation uses aggregate balances and a constant daily forecast. Batch expiry dates require separate tracking. When the cap rules out a full pack, the report returns `pack_exceeds_shelf_life_limit`.
 
@@ -60,9 +61,33 @@ Inventory position is on-hand stock plus the open purchase quantity entered as `
 
 - **Material master and BOM.** Run `load-catalog` with the revised CSV pair before planning. Pass the same material master to `--materials`. Existing stock and posted sales are kept. Material ID or base-unit changes require an explicit inventory migration. Policy-only edits in the master take effect the next time the planner reads it.
 - **Sales forecast.** Set `daily_menu_sales` to expected daily units by exact BOM menu name. Include every applicable menu item for a complete forecast. The planner expands those rates through the BOM and sums shared materials. Use a per-material `daily_demand` override for supplies or when a direct forecast is available. Quantities use the material's base unit.
-- **Policy parameters.** Set shared assumptions in `defaults` and individual overrides in `materials`, keyed by material ID. Configure `safety_stock_days` or a fixed `safety_stock`, `order_cycle_days` for ROP, and `review_interval_days` plus `next_review_date` for periodic review. Advance `next_review_date` after each completed review.
-- **Visual policies and supplier terms.** Set `red_line_quantity` or override `bin_quantity`. The material master provides the default strategy and supplier terms. Override `strategy` using `rop`, `periodic`, `red_line`, or `two_bin`, or override `pack_quantity`, `lead_time_days`, and `shelf_life_days` per material.
-- **Input gaps.** Missing counts, parameters, or required unit conversions produce `needs_input` with a reason for the affected material. A periodic item ahead of its review date returns `review_not_due`.
+- **Policy parameters.** Set shared assumptions in `defaults` and individual overrides in `materials`, keyed by material ID. Configure `safety_stock_days` or a fixed `safety_stock` and `order_cycle_days` for ROP. Set `count_threshold` in each periodic material's base unit.
+- **Policy overrides and supplier terms.** Override `strategy` using `rop`, `periodic`, `red_line`, or `two_bin`. Override `pack_quantity`, `lead_time_days`, and `shelf_life_days` as supplier terms change.
+- **Input gaps.** Missing counts, parameters, or required unit conversions produce `needs_input` for ROP. The planner labels periodic items `check_on_physical_count` and visual items `employee_visual_check`.
+
+## Periodic physical counts
+
+Run `init` once against an existing database to add the count history table. The example below records 5 cups and returns a low-stock alert because the configured threshold is 8.
+
+```powershell
+python inventory.py --db demo.sqlite3 init
+python stock_count.py --db demo.sqlite3 --materials examples/materials.csv --settings examples/replenishment.json manual review-001 RM-ES03 5 piece
+```
+
+The counted quantity replaces the stored balance, including a count of zero. Subsequent sales deduct from the updated balance. A periodic count generates an entry in the response's `alerts` array only when the counted quantity is strictly below `count_threshold`. A missing threshold is recorded as `threshold_missing`. Count results and alerts are saved in SQLite. For a multi-material manual count, use `submit` with a JSON object containing `source: "manual"`, a stable `count_id`, and a `lines` array of `material_id`, `quantity`, and `unit`. Retrying the same source, ID, and count data returns the saved result.
+
+### Stock Scanner integration
+
+[Stock Scanner](https://github.com/abhishekroushan1441/stock-scanner) exposes product balances through its Supabase `potato_api` endpoint. The adapter reads the `product` action with a read-only scanner key. It uses a [barcode mapping](examples/scanner-mapping.json) to match products to active material IDs and convert each scanner unit into the material's inventory unit. Include every barcode contributing to the counted total for a material. Replace the example barcode and keep the real mapping under `local/`.
+
+Configure `STOCK_SCANNER_URL` with the Supabase HTTPS origin, `STOCK_SCANNER_PUBLISHABLE_KEY` with its publishable key and `STOCK_SCANNER_READ_KEY` with a read-only key issued by the scanner admin. Set them outside the repository.
+
+```powershell
+python stock_count.py --db demo.sqlite3 --materials examples/materials.csv --settings examples/replenishment.json scanner-preview review-002 local/scanner-mapping.json | Set-Content -Encoding utf8 local/review-002.json
+python stock_count.py --db demo.sqlite3 --materials examples/materials.csv --settings examples/replenishment.json submit local/review-002.json
+```
+
+Review the preview before running `submit`. Scanner balances are running totals from stock movements. Confirm that the mapped totals reflect the full physical count, including opened packs where applicable. Use a manual count for materials that cannot be tallied reliably in the scanner. Coordinate the count with sales and apply it promptly. Submission rejects a batch if a local balance differs from the preview. The scanner workflow is a staff-initiated import.
 
 ## Catalog audit
 

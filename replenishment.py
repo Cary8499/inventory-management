@@ -52,8 +52,7 @@ def policy_days(value):
     return int(match[1]) if match else None
 
 
-def evaluate_material(result, row, settings, daily, as_of):
-    strategy = result["strategy"]
+def evaluate_rop(result, row, settings, daily):
     pack = decimal_quantity(settings.get("pack_quantity", row.get("Pack Qty", "")))
     if not pack:
         raise InventoryError("Pack quantity must be positive")
@@ -64,47 +63,17 @@ def evaluate_material(result, row, settings, daily, as_of):
     position = on_hand + on_order
     lead = decimal_quantity(settings.get("lead_time_days", row.get("Lead Time Days", "")))
     result.update(on_order=str(on_order), inventory_position=str(position))
-    if daily is not None:
-        result["daily_demand"] = str(daily)
-
-    if strategy in {"rop", "periodic"}:
-        if daily is None:
-            raise InventoryError("Daily demand missing")
-        safety = (decimal_quantity(settings["safety_stock"]) if "safety_stock" in settings
-                  else daily * decimal_quantity(settings["safety_stock_days"]))
-        if strategy == "rop":
-            cycle = decimal_quantity(settings["order_cycle_days"])
-            if not cycle:
-                raise InventoryError("Order cycle must be positive")
-            threshold = daily * lead + safety
-            target = threshold + daily * cycle
-            triggered = position <= threshold
-            result["reorder_point"] = str(threshold)
-        else:
-            review_date = settings["next_review_date"]
-            if not isinstance(review_date, str):
-                raise InventoryError("Next review date must be a YYYY-MM-DD string")
-            next_review = date.fromisoformat(review_date)
-            review_days = decimal_quantity(settings["review_interval_days"])
-            if not review_days:
-                raise InventoryError("Review interval must be positive")
-            target = daily * (lead + review_days) + safety
-            triggered = as_of >= next_review and position < target
-            result["next_review_date"] = next_review.isoformat()
-            if as_of < next_review:
-                result["status"] = "review_not_due"
-    else:
-        threshold = (decimal_quantity(settings["red_line_quantity"]) if strategy == "red_line"
-                     else decimal_quantity(settings.get("bin_quantity", pack)))
-        if not threshold:
-            raise InventoryError("Visual trigger quantity must be positive")
-        suggested_top_up = pack if strategy == "red_line" else threshold
-        target = threshold + suggested_top_up
-        triggered = on_hand <= threshold
-        result["visual_trigger_quantity"] = str(threshold)
-
-    result["target_quantity"] = str(target)
-    if not triggered or position >= target:
+    if daily is None:
+        raise InventoryError("Daily demand missing")
+    safety = (decimal_quantity(settings["safety_stock"]) if "safety_stock" in settings
+              else daily * decimal_quantity(settings["safety_stock_days"]))
+    cycle = decimal_quantity(settings["order_cycle_days"])
+    if not cycle:
+        raise InventoryError("Order cycle must be positive")
+    threshold = daily * lead + safety
+    target = threshold + daily * cycle
+    result.update(daily_demand=str(daily), reorder_point=str(threshold), target_quantity=str(target))
+    if position > threshold or position >= target:
         return
     packs = ((target - position) / pack).to_integral_value(rounding=ROUND_CEILING)
     shelf = settings.get("shelf_life_days", policy_days(row.get("Shelf Life", "")))
@@ -122,35 +91,43 @@ def evaluate_material(result, row, settings, daily, as_of):
         result["status"] = "pack_exceeds_shelf_life_limit"
 
 
-def plan_replenishment(database, materials_csv, settings, as_of):
-    """Return advice in inventory units for each material in the supplied cafe master."""
+def configured_catalog(materials_csv, settings):
     if not isinstance(settings, dict):
         raise InventoryError("Settings must be a JSON object")
     sections = {key: settings.get(key, {}) for key in ("defaults", "materials", "daily_menu_sales")}
     if any(not isinstance(section, dict) for section in sections.values()):
         raise InventoryError("defaults, materials, and daily_menu_sales must be JSON objects")
     rows = csv_rows(materials_csv)
-    ids = [row["Material ID"].strip() for row in rows]
-    if len(set(ids)) != len(ids):
+    catalog = {row["Material ID"].strip(): row for row in rows}
+    if len(catalog) != len(rows):
         raise InventoryError("Duplicate material IDs in the master")
     overrides = sections["materials"]
     if any(not isinstance(override, dict) for override in overrides.values()):
         raise InventoryError("Each material override must be a JSON object")
-    unknown = overrides.keys() - set(ids)
+    unknown = overrides.keys() - catalog.keys()
     if unknown:
         raise InventoryError(f"Unknown material overrides: {', '.join(sorted(unknown))}")
+    configured = {}
+    for material, row in catalog.items():
+        params = {**sections["defaults"], **overrides.get(material, {})}
+        policy = row.get("Recommended Inventory Policy", "").strip()
+        strategy = params.get("strategy", STRATEGIES.get(policy))
+        configured[material] = (row, params, strategy)
+    return configured, sections["daily_menu_sales"]
+
+
+def plan_replenishment(database, materials_csv, settings, as_of):
+    """Return ROP advice and identify materials assigned to physical checks."""
+    catalog, menu_forecast = configured_catalog(materials_csv, settings)
     with transaction(database) as connection:
-        demand, problems = forecast_requirements(connection, sections["daily_menu_sales"])
+        demand, problems = forecast_requirements(connection, menu_forecast)
         inventory = {row["id"]: row for row in connection.execute(
             """SELECT m.id, m.unit, s.quantity FROM material m
                LEFT JOIN stock s ON s.material_id = m.id"""
         )}
         results = []
-        for material, row in zip(ids, rows):
+        for material, (row, parameters, strategy) in catalog.items():
             stock = inventory.get(material)
-            policy = row.get("Recommended Inventory Policy", "").strip()
-            parameters = {**sections["defaults"], **overrides.get(material, {})}
-            strategy = parameters.get("strategy", STRATEGIES.get(policy))
             unit = row["Base Unit"].strip()
             result = {
                 "material_id": material, "unit": unit, "strategy": strategy,
@@ -160,14 +137,19 @@ def plan_replenishment(database, materials_csv, settings, as_of):
             try:
                 if stock is None or stock["unit"] != unit:
                     raise InventoryError("Reload the catalog or migrate the inventory unit")
-                if strategy not in STRATEGIES.values():
-                    raise InventoryError(f"Unsupported or missing policy: {policy}")
-                daily = demand.get(material)
-                if "daily_demand" in parameters:
-                    daily = decimal_quantity(parameters["daily_demand"])
-                elif material in problems:
-                    raise InventoryError(problems[material])
-                evaluate_material(result, row, parameters, daily, as_of)
+                if strategy == "periodic":
+                    result["status"] = "check_on_physical_count"
+                elif strategy in {"red_line", "two_bin"}:
+                    result["status"] = "employee_visual_check"
+                elif strategy == "rop":
+                    daily = demand.get(material)
+                    if "daily_demand" in parameters:
+                        daily = decimal_quantity(parameters["daily_demand"])
+                    elif material in problems:
+                        raise InventoryError(problems[material])
+                    evaluate_rop(result, row, parameters, daily)
+                else:
+                    raise InventoryError("Unsupported or missing inventory policy")
             except (ValueError, KeyError) as error:
                 detail = f"Missing parameter: {error.args[0]}" if isinstance(error, KeyError) else str(error)
                 result.update(status="needs_input", reason=detail)

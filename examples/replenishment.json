@@ -1,15 +1,13 @@
 {
   "defaults": {
     "safety_stock_days": 1,
-    "order_cycle_days": 7,
-    "review_interval_days": 7
+    "order_cycle_days": 7
   },
   "daily_menu_sales": {
     "Espresso": 10,
     "Americano (Hot)": 2
   },
   "materials": {
-    "RM-ES03": {"next_review_date": "2026-11-22"},
-    "RM-PK04": {"red_line_quantity": 10}
+    "RM-ES03": {"count_threshold": 8}
   }
 }

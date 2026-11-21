@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS sale (
     result TEXT NOT NULL, posted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (source, order_id)
 );
+CREATE TABLE IF NOT EXISTS stock_count (
+    source TEXT NOT NULL, count_id TEXT NOT NULL, payload TEXT NOT NULL,
+    result TEXT NOT NULL, posted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (source, count_id)
+);
 """
 
 
