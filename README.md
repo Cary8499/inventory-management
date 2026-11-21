@@ -1,10 +1,10 @@
 # Cafe Inventory Management
 
-将已完成销售的订单展开成原材料用量，在 SQLite 中扣减库存并保存扣料记录。适用于 the cafe；定制蛋糕订单属于独立工作流。只需 Python 3.8+，无需安装第三方依赖。
+Convert completed sales into raw-material requirements, deduct the quantities from SQLite inventory, and record the deductions. Custom cake orders follow a separate workflow. The project requires Python 3.8 or later and uses the standard library.
 
-## 本地演示
+## Local demo
 
-在项目目录运行以下命令。示例 CSV 可随仓库直接使用。
+Run these commands from the repository directory with a fresh demo database.
 
 ```powershell
 python inventory.py --db demo.sqlite3 init
@@ -14,26 +14,40 @@ python inventory.py --db demo.sqlite3 post-sale examples/order.json
 python inventory.py --db demo.sqlite3 stock
 ```
 
-示例期初量仅用于演示。接入实际订单时，初始化单独的数据库，用工作区根目录的 `cafe_raw_material_master.csv` 和 `cafe_recipe_bom.csv` 替换示例目录文件。把盘点结果按 `material_id,quantity` 导入，数量使用原材料主表的 `Base Unit`。`load-stock` 只插入新材料的期初余额，遇到已经存在的余额会回滚整次导入。未盘点的材料在库存查询中显示 `null`。
+For real sales, initialize a separate database and pass the team's `cafe_raw_material_master.csv` and `cafe_recipe_bom.csv` to `load-catalog`. Import physical counts as `material_id,quantity` in the material's `Base Unit`. The `load-stock` command adds opening balances only. If a balance already exists for any row in the file, the import rolls back. Materials awaiting a physical count show a `null` balance.
 
-## 销售系统对接
+## Sales integration
 
-销售端每次传入一笔已完成订单，通过命令行 `post-sale`（文件路径或 `-` 读取标准输入），或在 Python 中调用 `inventory.post_sale(database, order_dict)`。请求格式见 [示例订单](examples/order.json)。
+Submit one completed order at a time. Use `post-sale` with a JSON file path or `-` for standard input, or call `inventory.post_sale(database, order_dict)` from Python. See the [sample order](examples/order.json).
 
-| 字段 | 约定 |
+| Field | Contract |
 | --- | --- |
-| `source` | 固定的销售系统标识 |
-| `order_id` | 同一来源内稳定且唯一的订单编号，字符串 |
-| `lines[].menu_item` | 与 BOM 中的 `Menu Item Name` 一致，区分大小写。若销售端使用 SKU，在对接层建立 SKU 到 BOM 名称的映射 |
-| `lines[].quantity` | 件数，正整数 |
+| `source` | Stable identifier for the sales system |
+| `order_id` | Stable string identifier, unique within the source |
+| `lines[].menu_item` | Case-sensitive match to the BOM's `Menu Item Name`. Map sales SKUs to these names if the upstream system uses SKUs. |
+| `lines[].quantity` | Positive integer number of units sold |
 
-成功响应包含每种材料的 `material_id`、`unit`、`deducted` 和 `balance_after`。两个数量字段均为十进制字符串。以相同来源和订单号重发等价订单时，返回首次入账结果，`replayed` 为 `true`。同号订单的商品或数量发生变化时，返回错误。CLI 失败时退出码为 1，错误 JSON 写入标准错误；Python 调用把异常交给调用方处理。
+The response returns each material's `material_id`, `unit`, `deducted`, and `balance_after`. Quantities are decimal strings. An equivalent order sent again with the same source and ID returns the original result with `replayed: true`. Reusing the same key with different items or quantities returns an error. On failure, the CLI exits with code 1 and writes a JSON error to standard error. The Python function raises an exception.
 
-## 数据模型与扣料规则
+## Data model and deduction rules
 
-- `material` 保存原料编号、名称和库存单位。 `recipe` 保存菜单品项所用的材料、单份用量及配方单位。
-- `stock` 保存每种材料的当前余额。 `sale` 按来源和订单号保存已入账的订单与扣料明细。
-- 单份材料用量乘以销售件数，换算成该材料的库存单位，再汇总同一订单中所有品项的材料用量。重量盎司和磅按 16:1 换算。
-- 整笔订单在一个 SQLite 写事务中提交。未知品项、缺期初库存、库存不足或缺少单位换算会回滚整笔扣料。写事务串行处理，重发检查与扣料在同一个事务内完成。
-- 当前 Ham & Cheese Sandwich 的生菜（`RM-VG14`）配方用 `oz`，材料主表用 `head`。请确认一颗生菜的实际可用重量，或统一配方与库存单位，然后重试相关订单。
-- 当前接口只接收已完成销售。退款、取消、补货和盘点调整需要各自的库存业务规则。
+- `material` stores material IDs, names, and inventory units. `recipe` stores each menu item's materials, quantities per serving, and recipe units.
+- `stock` stores current material balances. `sale` stores posted orders and deduction details by source and order ID.
+- Multiply each recipe quantity by the number of units sold, convert to the inventory unit, and sum the requirements by material ID across the order. For weights, 16 oz equals 1 lb.
+- A single SQLite write transaction checks for repeats and commits the order and deductions. An unknown menu item, missing opening balance, insufficient stock, or unsupported unit conversion rolls back the whole order.
+- Refunds, cancellations, replenishment, and count adjustments are outside the completed-sales interface.
+
+## Catalog audit
+
+| CSV pair | Materials | Menu items | BOM rows |
+| --- | ---: | ---: | ---: |
+| Team catalog (`cafe_raw_material_master.csv` and `cafe_recipe_bom.csv`) | 137 | 29 | 97 |
+| Separate beverage catalog (`Raw Material Table/raw_materials_master.csv` and `drink_recipe_bom.csv`) | 13 | 12 | 34 |
+| Repository demo (`examples/materials.csv` and `examples/recipes.csv`) | 4 | 2 | 5 |
+
+All BOM material IDs resolve within their own catalog. Each pair has positive recipe quantities, unique material IDs, and unique menu-item/material combinations. The team BOM uses 52 of the 137 master records.
+
+- **Lettuce (`RM-VG14`).** Ham & Cheese Sandwich uses 1 oz per serving, while inventory counts heads. Confirm usable ounces per head or align the units before posting this item. The other 21 unit differences in the team BOM are supported oz-to-lb conversions.
+- **Ingredient choices.** Some recipe rows describe alternatives under a single material ID. For example, Nutella Croissant deducts dulce de leche, Bombon deducts dulce de leche even though the row also mentions condensed milk, and Ham & Cheese Sandwich deducts mozzarella even though the row also mentions Swiss. Confirm the ingredients actually used for these items and the bread or pastry options for the breakfast, ham, turkey, and chicken salad sandwiches. Deductions follow the material ID.
+- **Source selection.** The separate beverage catalog uses different IDs and packaging rules. For example, its Espresso includes a 12 oz cup and lid, while the team catalog specifies a 4 oz cup. This project uses the team catalog's schema.
+- **Source encoding.** The team material master reads as Windows-1252 and contains damaged punctuation in the notes for sliced ham, cilantro, and lettuce. The affected notes are outside the fields used for deductions.
