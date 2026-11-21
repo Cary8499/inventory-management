@@ -1,0 +1,8 @@
+{
+  "source": "sales-system",
+  "order_id": "demo-001",
+  "lines": [
+    {"menu_item": "Espresso", "quantity": 2},
+    {"menu_item": "Americano (Hot)", "quantity": 1}
+  ]
+}
