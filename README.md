@@ -29,6 +29,23 @@ Submit one completed order at a time. Use `post-sale` with a JSON file path or `
 
 The response returns each material's `material_id`, `unit`, `deducted`, and `balance_after`. Quantities are decimal strings. An equivalent order sent again with the same source and ID returns the original result with `replayed: true`. Reusing the same key with different items or quantities returns an error. On failure, the CLI exits with code 1 and writes a JSON error to standard error. The Python function raises an exception.
 
+### New Sales connector
+
+The [New Sales API](https://github.com/abhishekroushan1441/new-sales/blob/main/API.md) supplies order IDs, statuses, versions, and item quantities. The connector reads those fields and uses this inventory database's active BOM for deductions. It processes `Completed` orders only. A cancelled or reopened order that was previously posted requires manual reconciliation.
+
+Set `NEW_SALES_URL` to the Supabase HTTPS origin, `NEW_SALES_PUBLISHABLE_KEY` to the public connection key, and `NEW_SALES_READ_KEY` to the `ck_r_…` key issued by the sales project owner. Keep the read key in the local environment. Run the menu comparison before importing live orders.
+
+```powershell
+python sales_sync.py --db local/inventory.sqlite3 check-menu
+python sales_sync.py --db demo.sqlite3 orders --after 0 --file examples/new-sales-orders.json
+```
+
+Exact menu names match automatically. Supply `--mapping local/sales-mapping.json` before the subcommand to map an upstream name to an exact BOM name, for example `{"Hot Latte": "Latte (Hot)"}` once the team confirms the equivalence. Orders with item notes require review because a note may change ingredients. Unsupported BOM unit conversions are also flagged.
+
+Without `--file`, the `orders` command reads one live API page. Without `--apply`, it previews name and BOM-unit matching. To post a page, run with `--apply` and record the returned `next_after` for the next run. Use the same starting version if you lose an apply result. Order IDs prevent duplicate deductions. When `blocked` is true, the cursor stops before the earliest unresolved order. Resolve that order before advancing. Preview cursors are for browsing and must not replace the apply cursor. If `more` is true after a successful apply, repeat with the returned version.
+
+Agree on a starting version with the sales team when establishing opening balances. Version zero replays the full visible history and is appropriate for the demo. A stock count may already reflect earlier sales.
+
 ## Data model and deduction rules
 
 - `material` stores material IDs, names, and inventory units. `recipe` stores each menu item's materials, quantities per serving, and recipe units.

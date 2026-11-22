@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "nextAfter": 3,
+  "more": false,
+  "orders": [
+    {"id": "DEMO-PREPARING", "version": 1, "status": "Preparing"},
+    {
+      "id": "DEMO-COMPLETED",
+      "version": 2,
+      "status": "Completed",
+      "items": [{"item": "Espresso", "qty": 2, "note": ""}]
+    },
+    {"id": "DEMO-CANCELLED", "version": 3, "status": "Cancelled"}
+  ]
+}
