@@ -13,6 +13,7 @@ Inventory operations are available through Python functions and CLI commands. Th
 | Submit a manual physical count | `stock_count.py manual COUNT_ID MATERIAL_ID QUANTITY UNIT` | Material ID, actual count, and inventory base unit |
 | Preview and submit a scanner count | `stock_count.py scanner-preview`, then `stock_count.py submit` | Scanner read key, barcode-to-material mappings, and a verified physical count |
 | Check replenishment | `replenishment.py` | Current stock, forecast, and policy settings for ROP materials |
+| Read inventory and evaluate a weekly forecast remotely | `GET /v1/stock` and `POST /v1/replenishment/evaluate` | Deployed inventory API base URL and bearer token |
 
 ### API quick reference
 
@@ -21,8 +22,40 @@ Inventory operations are available through Python functions and CLI commands. Th
 | New Sales | `POST /rest/v1/rpc/cafe_api` with the `menu` or `orders` action. Inventory matches completed orders against its BOM. | Supabase project origin, publishable key, and a read-only `ck_r_…` key from the sales project owner |
 | Stock Scanner | `POST /rest/v1/rpc/potato_api` with the `product` action. Inventory prepares a count preview from the returned balances. | Supabase project origin, publishable key, and a read-only scanner API key |
 | Local inventory | `inventory.post_sale(database, order_dict)`, `stock_count.post_count(database, materials_csv, settings, count)`, and `replenishment.plan_replenishment(database, materials_csv, settings, as_of)` | Local Python process and access to the inventory SQLite database |
+| Inventory HTTP API | `GET /v1/stock` for balances and `POST /v1/replenishment/evaluate` for forecast-based alerts | Inventory API base URL and `Authorization: Bearer <token>` |
 
 See the [New Sales API](https://github.com/abhishekroushan1441/new-sales/blob/main/API.md) and [Stock Scanner API](https://github.com/abhishekroushan1441/stock-scanner#api) for upstream request and response formats. Keep read keys in local environment variables. Use the [local demo](#local-demo) to try the inventory workflow with sample data.
+
+## Forecast and dashboard integration
+
+The forecasting project writes a weekly [forecast CSV](https://github.com/santiagovelasquezchang/bakery-demand-forecasting/blob/main/src/run_forecast.py). The dashboard or forecast job can read current cafe inventory and submit that CSV to evaluate replenishment using the same inventory database and BOM.
+
+| Endpoint | Input | Output |
+| --- | --- | --- |
+| `GET /v1/stock` | Bearer token | Active materials with `material_id`, `name`, `unit`, `on_hand`, and `strategy`. A missing physical count appears as `null`. |
+| `POST /v1/replenishment/evaluate` | Bearer token and JSON body with `week_start` and `forecast_csv` | All evaluated materials and an `alerts` array for ROP recommendations and shelf-life constraints |
+
+Pass a Monday in `week_start` and the file contents in `forecast_csv`. The API reads `week_start`, `item`, and `forecast_qty`, using the point forecast for the selected week. It divides weekly totals by seven to get an average rate per calendar day, in line with lead times measured in calendar days. It then expands menu rates through the active BOM. Demand is limited to the forecast's item coverage plus any configured material-level demand overrides. Configure an optional `forecast_mapping` object in the server settings to map each source item to an exact BOM item or to `null` for an explicitly excluded item. Unmapped names absent from the BOM return HTTP 422.
+
+The forecast call returns alerts for the caller to display. It leaves stock and purchase orders untouched. Periodic review alerts still come from submitting physical counts. Red-line and two-bin checks remain staff workflows.
+
+After the [local demo](#local-demo), set `INVENTORY_API_TOKEN` to a securely generated token of at least 32 ASCII characters and start the API:
+
+```powershell
+python inventory_api.py --db demo.sqlite3 --materials examples/materials.csv --settings examples/replenishment.json
+```
+
+In another PowerShell session with the same token:
+
+```powershell
+$headers = @{ Authorization = "Bearer $env:INVENTORY_API_TOKEN" }
+$base = 'http://127.0.0.1:8765'
+Invoke-RestMethod "$base/v1/stock" -Headers $headers
+$body = @{ week_start = '2026-11-23'; forecast_csv = (Get-Content -Raw examples/forecast.csv) } | ConvertTo-Json
+Invoke-RestMethod "$base/v1/replenishment/evaluate" -Method Post -Headers $headers -ContentType 'application/json' -Body $body
+```
+
+The server listens on loopback. For teammates on another machine, deploy it behind an HTTPS reverse proxy on the approved team host and share the HTTPS base URL and bearer token through separate channels. Keep the token in the calling backend or forecast job.
 
 ## Sales integration
 
