@@ -2,19 +2,27 @@
 
 Convert completed cafe sales into raw-material requirements, deduct the quantities from SQLite inventory, and record the deductions. The project requires Python 3.8 or later and uses the standard library.
 
-## Local demo
+## For teammates
 
-Run these commands from the repository directory with a fresh demo database.
+Inventory operations are available through Python functions and CLI commands. The sales and scanner connectors call the upstream HTTPS APIs.
 
-```powershell
-python inventory.py --db demo.sqlite3 init
-python inventory.py --db demo.sqlite3 load-catalog examples/materials.csv examples/recipes.csv
-python inventory.py --db demo.sqlite3 load-stock examples/opening-stock.csv
-python inventory.py --db demo.sqlite3 post-sale examples/order.json
-python inventory.py --db demo.sqlite3 stock
-```
+| What you need to do | Inventory interface | What to have ready |
+| --- | --- | --- |
+| Compare the live sales menu with the inventory BOM | `sales_sync.py check-menu` | New Sales read key and any confirmed menu-name mappings |
+| Preview or post completed sales | `sales_sync.py orders --after VERSION [--apply]` | Opening balances and an agreed starting order version before applying |
+| Submit a manual physical count | `stock_count.py manual COUNT_ID MATERIAL_ID QUANTITY UNIT` | Material ID, actual count, and inventory base unit |
+| Preview and submit a scanner count | `stock_count.py scanner-preview`, then `stock_count.py submit` | Scanner read key, barcode-to-material mappings, and a verified physical count |
+| Check replenishment | `replenishment.py` | Current stock, forecast, and policy settings for ROP materials |
 
-For real sales, initialize a separate database and pass the team-maintained `cafe_raw_material_master.csv` and `cafe_recipe_bom.csv` to `load-catalog`. The cafe master retains materials used by the cafe menu, along with cafe supplies and ingredients awaiting recipe mapping. Import physical counts as `material_id,quantity` in the material's `Base Unit`. The `load-stock` command adds opening balances only. If a balance already exists for any row in the file, the import rolls back. Materials awaiting a physical count show a `null` balance.
+### API quick reference
+
+| Integration | Interface | Access |
+| --- | --- | --- |
+| New Sales | `POST /rest/v1/rpc/cafe_api` with the `menu` or `orders` action. Inventory matches completed orders against its BOM. | Supabase project origin, publishable key, and a read-only `ck_r_…` key from the sales project owner |
+| Stock Scanner | `POST /rest/v1/rpc/potato_api` with the `product` action. Inventory prepares a count preview from the returned balances. | Supabase project origin, publishable key, and a read-only scanner API key |
+| Local inventory | `inventory.post_sale(database, order_dict)`, `stock_count.post_count(database, materials_csv, settings, count)`, and `replenishment.plan_replenishment(database, materials_csv, settings, as_of)` | Local Python process and access to the inventory SQLite database |
+
+See the [New Sales API](https://github.com/abhishekroushan1441/new-sales/blob/main/API.md) and [Stock Scanner API](https://github.com/abhishekroushan1441/stock-scanner#api) for upstream request and response formats. Keep read keys in local environment variables. Use the [local demo](#local-demo) to try the inventory workflow with sample data.
 
 ## Sales integration
 
@@ -46,14 +54,43 @@ Without `--file`, the `orders` command reads one live API page. Without `--apply
 
 Agree on a starting version with the sales team when establishing opening balances. Version zero replays the full visible history and is appropriate for the demo. A stock count may already reflect earlier sales.
 
-## Data model and deduction rules
+## Periodic physical counts
 
-- `material` stores material IDs, names, and inventory units. `recipe` stores each menu item's materials, quantities per serving, and recipe units.
-- `stock` stores current material balances. `sale` stores posted orders and deduction details by source and order ID.
-- `stock_count` stores submitted count batches, prior balances, and the alerts returned at submission.
-- Multiply each recipe quantity by the number of units sold, convert to the inventory unit, and sum the requirements by material ID across the order. For weights, 16 oz equals 1 lb.
-- A single SQLite write transaction checks for repeats and commits the order and deductions. An unknown menu item, missing opening balance, insufficient stock, or unsupported unit conversion rolls back the whole order.
-- Refunds and cancellations are outside the completed-sales interface. Physical counts use the separate workflow below.
+Run `init` once against an existing database to add the count history table. The example below records 5 cups and returns a low-stock alert because the configured threshold is 8.
+
+```powershell
+python inventory.py --db demo.sqlite3 init
+python stock_count.py --db demo.sqlite3 --materials examples/materials.csv --settings examples/replenishment.json manual review-001 RM-ES03 5 piece
+```
+
+The counted quantity replaces the stored balance, including a count of zero. Subsequent sales deduct from the updated balance. A periodic count generates an entry in the response's `alerts` array only when the counted quantity is strictly below `count_threshold`. A missing threshold is recorded as `threshold_missing`. Count results and alerts are saved in SQLite. For a multi-material manual count, use `submit` with a JSON object containing `source: "manual"`, a stable `count_id`, and a `lines` array of `material_id`, `quantity`, and `unit`. Retrying the same source, ID, and count data returns the saved result.
+
+### Stock Scanner integration
+
+[Stock Scanner](https://github.com/abhishekroushan1441/stock-scanner) exposes product balances through its Supabase `potato_api` endpoint. The adapter reads the `product` action with a read-only scanner key. It uses a [barcode mapping](examples/scanner-mapping.json) to match products to active material IDs and convert each scanner unit into the material's inventory unit. Include every barcode contributing to the counted total for a material. Replace the example barcode and keep the real mapping under `local/`.
+
+Configure `STOCK_SCANNER_URL` with the Supabase HTTPS origin, `STOCK_SCANNER_PUBLISHABLE_KEY` with its publishable key and `STOCK_SCANNER_READ_KEY` with a read-only key issued by the scanner admin. Set them outside the repository.
+
+```powershell
+python stock_count.py --db demo.sqlite3 --materials examples/materials.csv --settings examples/replenishment.json scanner-preview review-002 local/scanner-mapping.json | Set-Content -Encoding utf8 local/review-002.json
+python stock_count.py --db demo.sqlite3 --materials examples/materials.csv --settings examples/replenishment.json submit local/review-002.json
+```
+
+Review the preview before running `submit`. Scanner balances are running totals from stock movements. Confirm that the mapped totals reflect the full physical count, including opened packs where applicable. Use a manual count for materials that cannot be tallied reliably in the scanner. Coordinate the count with sales and apply it promptly. Submission rejects a batch if a local balance differs from the preview. The scanner workflow is a staff-initiated import.
+
+## Local demo
+
+Run these commands from the repository directory with a fresh demo database.
+
+```powershell
+python inventory.py --db demo.sqlite3 init
+python inventory.py --db demo.sqlite3 load-catalog examples/materials.csv examples/recipes.csv
+python inventory.py --db demo.sqlite3 load-stock examples/opening-stock.csv
+python inventory.py --db demo.sqlite3 post-sale examples/order.json
+python inventory.py --db demo.sqlite3 stock
+```
+
+For real sales, initialize a separate database and pass the team-maintained `cafe_raw_material_master.csv` and `cafe_recipe_bom.csv` to `load-catalog`. The cafe master retains materials used by the cafe menu, along with cafe supplies and ingredients awaiting recipe mapping. Import physical counts as `material_id,quantity` in the material's `Base Unit`. The `load-stock` command adds opening balances only. If a balance already exists for any row in the file, the import rolls back. Materials awaiting a physical count show a `null` balance.
 
 ## Replenishment planning
 
@@ -82,29 +119,14 @@ Inventory position is on-hand stock plus the open purchase quantity entered as `
 - **Policy overrides and supplier terms.** Override `strategy` using `rop`, `periodic`, `red_line`, or `two_bin`. Override `pack_quantity`, `lead_time_days`, and `shelf_life_days` as supplier terms change.
 - **Input gaps.** Missing counts, parameters, or required unit conversions produce `needs_input` for ROP. The planner labels periodic items `check_on_physical_count` and visual items `employee_visual_check`.
 
-## Periodic physical counts
+## Data model and deduction rules
 
-Run `init` once against an existing database to add the count history table. The example below records 5 cups and returns a low-stock alert because the configured threshold is 8.
-
-```powershell
-python inventory.py --db demo.sqlite3 init
-python stock_count.py --db demo.sqlite3 --materials examples/materials.csv --settings examples/replenishment.json manual review-001 RM-ES03 5 piece
-```
-
-The counted quantity replaces the stored balance, including a count of zero. Subsequent sales deduct from the updated balance. A periodic count generates an entry in the response's `alerts` array only when the counted quantity is strictly below `count_threshold`. A missing threshold is recorded as `threshold_missing`. Count results and alerts are saved in SQLite. For a multi-material manual count, use `submit` with a JSON object containing `source: "manual"`, a stable `count_id`, and a `lines` array of `material_id`, `quantity`, and `unit`. Retrying the same source, ID, and count data returns the saved result.
-
-### Stock Scanner integration
-
-[Stock Scanner](https://github.com/abhishekroushan1441/stock-scanner) exposes product balances through its Supabase `potato_api` endpoint. The adapter reads the `product` action with a read-only scanner key. It uses a [barcode mapping](examples/scanner-mapping.json) to match products to active material IDs and convert each scanner unit into the material's inventory unit. Include every barcode contributing to the counted total for a material. Replace the example barcode and keep the real mapping under `local/`.
-
-Configure `STOCK_SCANNER_URL` with the Supabase HTTPS origin, `STOCK_SCANNER_PUBLISHABLE_KEY` with its publishable key and `STOCK_SCANNER_READ_KEY` with a read-only key issued by the scanner admin. Set them outside the repository.
-
-```powershell
-python stock_count.py --db demo.sqlite3 --materials examples/materials.csv --settings examples/replenishment.json scanner-preview review-002 local/scanner-mapping.json | Set-Content -Encoding utf8 local/review-002.json
-python stock_count.py --db demo.sqlite3 --materials examples/materials.csv --settings examples/replenishment.json submit local/review-002.json
-```
-
-Review the preview before running `submit`. Scanner balances are running totals from stock movements. Confirm that the mapped totals reflect the full physical count, including opened packs where applicable. Use a manual count for materials that cannot be tallied reliably in the scanner. Coordinate the count with sales and apply it promptly. Submission rejects a batch if a local balance differs from the preview. The scanner workflow is a staff-initiated import.
+- `material` stores material IDs, names, and inventory units. `recipe` stores each menu item's materials, quantities per serving, and recipe units.
+- `stock` stores current material balances. `sale` stores posted orders and deduction details by source and order ID.
+- `stock_count` stores submitted count batches, prior balances, and the alerts returned at submission.
+- Multiply each recipe quantity by the number of units sold, convert to the inventory unit, and sum the requirements by material ID across the order. For weights, 16 oz equals 1 lb.
+- A single SQLite write transaction checks for repeats and commits the order and deductions. An unknown menu item, missing opening balance, insufficient stock, or unsupported unit conversion rolls back the whole order.
+- Refunds and cancellations are outside the completed-sales interface. Physical counts use the separate workflow below.
 
 ## Catalog audit
 
