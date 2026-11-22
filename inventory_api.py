@@ -13,8 +13,9 @@ import os
 import sqlite3
 
 from inventory import InventoryError, decimal_quantity, required_text, transaction
-from replenishment import configured_catalog, plan_replenishment
+from replenishment import STRATEGIES, configured_catalog, plan_replenishment
 from stock_count import json_file
+from supabase_catalog import SupabaseUnavailable, identifier, inventory_rows, planning_snapshot
 
 
 def stock_snapshot(database, catalog):
@@ -131,8 +132,17 @@ class InventoryHandler(BaseHTTPRequestHandler):
         try:
             settings = json_file(self.settings_file)
             if method == "GET":
-                catalog, _ = configured_catalog(self.materials_csv, settings)
-                result = stock_snapshot(self.database, catalog)
+                if self.database is None:
+                    result = {"materials": [
+                        {"material_id": identifier(row["unique_id"]), "name": row["ingredient_name"],
+                         "unit": row["unit"], "on_hand": None if row["current_stock"] is None
+                         else str(row["current_stock"]), "strategy": STRATEGIES.get(
+                             row["replenishment_model"], row["replenishment_model"])}
+                        for row in inventory_rows()
+                    ]}
+                else:
+                    catalog, _ = configured_catalog(self.materials_csv, settings)
+                    result = stock_snapshot(self.database, catalog)
             else:
                 if self.headers.get_content_type() != "application/json":
                     self.reply(415, {"error": "Use application/json"})
@@ -142,8 +152,14 @@ class InventoryHandler(BaseHTTPRequestHandler):
                     self.reply(413, {"error": "Supply a JSON body up to 1 MiB"})
                     return
                 payload = json.loads(self.rfile.read(length))
-                result = evaluate_forecast(self.database, self.materials_csv, settings, payload)
+                if self.database is None:
+                    with planning_snapshot() as (database, materials_csv):
+                        result = evaluate_forecast(database, materials_csv, settings, payload)
+                else:
+                    result = evaluate_forecast(self.database, self.materials_csv, settings, payload)
             self.reply(200, result)
+        except SupabaseUnavailable as error:
+            self.reply(503, {"error": str(error)})
         except (InventoryError, ValueError, csv.Error) as error:
             self.reply(422, {"error": str(error)})
         except (OSError, sqlite3.Error, KeyError):
@@ -152,11 +168,13 @@ class InventoryHandler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", required=True)
-    parser.add_argument("--materials", required=True)
+    parser.add_argument("--db", help="Explicitly use a local SQLite demo database")
+    parser.add_argument("--materials", help="Material CSV for the local demo database")
     parser.add_argument("--settings", required=True)
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
+    if bool(args.db) != bool(args.materials):
+        parser.error("Use both --db and --materials for local mode, or neither for Supabase")
     token = os.environ.get("INVENTORY_API_TOKEN", "")
     if len(token) < 32 or not token.isascii() or any(char.isspace() for char in token):
         parser.error("Set INVENTORY_API_TOKEN to a random ASCII token of at least 32 characters")

@@ -1,6 +1,6 @@
 # Cafe Inventory Management
 
-Convert completed cafe sales into raw-material requirements, deduct the quantities from SQLite inventory, and record the deductions. The project requires Python 3.8 or later and uses the standard library.
+Read shared cafe inventory and plan replenishment with Supabase. The local workflow converts completed sales into raw-material deductions and records physical counts in SQLite. The project requires Python 3.8 or later and uses the standard library.
 
 ## For teammates
 
@@ -27,6 +27,20 @@ Inventory operations are available through Python functions and CLI commands. Th
 See the [New Sales API](https://github.com/abhishekroushan1441/new-sales/blob/main/API.md) and [Stock Scanner API](https://github.com/abhishekroushan1441/stock-scanner#api) for upstream request and response formats. Keep read keys in local environment variables. Use the [local demo](#local-demo) to try the inventory workflow with sample data.
 
 ## Forecast and dashboard integration
+
+### Shared Supabase data
+
+The inventory HTTP API defaults to the team's Supabase project. Stock comes from `public."Inventory"`. Forecast evaluation joins `public."Recipes_top18".ingredient_id` to `public."Inventory".unique_id` and reads the recipe amount from `qty_per_item` in `usage_unit`. Configure inventory overrides by `unique_id` in shared mode. Forecast coverage follows `Recipes_top18`.
+
+Set `TEAM_SUPABASE_PUBLISHABLE_KEY` in the server environment. If table reads require a signed-in Supabase user, also set `TEAM_SUPABASE_USER_ACCESS_TOKEN` to that user's valid access token. Both tables must be visible to that identity. A table with no visible rows returns HTTP 503. The teammate-facing `INVENTORY_API_TOKEN` is separate.
+
+```powershell
+python inventory_api.py --settings local/supabase-replenishment.json
+```
+
+The settings file uses the same format as the [local example](examples/replenishment.json). For shelf life expressed as a range, set `shelf_life_days` in the server's per-material overrides if the team has agreed on a planning value. The API uses exact whole-day values when available and leaves range text intact in Supabase.
+
+The shared connection reads inventory and recipes. Sales deductions and manual or scanner count submissions still use the local SQLite workflow.
 
 The forecasting project writes a weekly [forecast CSV](https://github.com/santiagovelasquezchang/bakery-demand-forecasting/blob/main/src/run_forecast.py). The dashboard or forecast job can read current cafe inventory and submit that CSV to evaluate replenishment using the same inventory database and BOM.
 
