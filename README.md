@@ -1,6 +1,6 @@
 # Cafe Inventory Management
 
-Read shared cafe inventory and plan replenishment with Supabase. The local workflow converts completed sales into raw-material deductions and records physical counts in SQLite. The project requires Python 3.8 or later and uses the standard library.
+Read shared cafe inventory, deduct completed sales, and plan replenishment with Supabase. The local workflow supports demos and physical counts in SQLite. The project requires Python 3.8 or later and uses the standard library.
 
 ## For teammates
 
@@ -40,7 +40,7 @@ python inventory_api.py --settings local/supabase-replenishment.json
 
 The settings file uses the same format as the [local example](examples/replenishment.json). For shelf life expressed as a range, set `shelf_life_days` in the server's per-material overrides if the team has agreed on a planning value. The API uses exact whole-day values when available and leaves range text intact in Supabase.
 
-The shared connection reads inventory and recipes. Sales deductions and manual or scanner count submissions still use the local SQLite workflow.
+The shared connection reads inventory and recipes. Completed-sales deductions can post to the shared database through the SQL function below. Manual and scanner count submissions use the local SQLite workflow.
 
 The forecasting project writes a weekly [forecast CSV](https://github.com/santiagovelasquezchang/bakery-demand-forecasting/blob/main/src/run_forecast.py). The dashboard or forecast job can read current cafe inventory and submit that CSV to evaluate replenishment using the same inventory database and BOM.
 
@@ -51,7 +51,7 @@ The forecasting project writes a weekly [forecast CSV](https://github.com/santia
 
 Pass a Monday in `week_start` and the file contents in `forecast_csv`. The API reads `week_start`, `item`, and `forecast_qty`, using the point forecast for the selected week. It divides weekly totals by seven to get an average rate per calendar day, in line with lead times measured in calendar days. It then expands menu rates through the active BOM. Demand is limited to the forecast's item coverage plus any configured material-level demand overrides. Configure an optional `forecast_mapping` object in the server settings to map each source item to an exact BOM item or to `null` for an explicitly excluded item. Unmapped names absent from the BOM return HTTP 422.
 
-The forecast call returns alerts for the caller to display. It leaves stock and purchase orders untouched. Periodic review alerts still come from submitting physical counts. Red-line and two-bin checks remain staff workflows.
+The forecast call returns alerts for the caller to display. Each material covered by the forecast includes `forecast_consumption` and, when a current count is available, `projected_on_hand` calculated as current stock minus forecast consumption. These projections leave stock and purchase orders untouched so that later completed sales are deducted only once. Periodic review alerts still come from submitting physical counts. Red-line and two-bin checks remain staff workflows.
 
 After the [local demo](#local-demo), set `INVENTORY_API_TOKEN` to a securely generated token of at least 32 ASCII characters and start the API:
 
@@ -100,6 +100,19 @@ Exact menu names match automatically. Supply `--mapping local/sales-mapping.json
 Without `--file`, the `orders` command reads one live API page. Without `--apply`, it previews name and BOM-unit matching. To post a page, run with `--apply` and record the returned `next_after` for the next run. Use the same starting version if you lose an apply result. Order IDs prevent duplicate deductions. When `blocked` is true, the cursor stops before the earliest unresolved order. Resolve that order before advancing. Preview cursors are for browsing and must not replace the apply cursor. If `more` is true after a successful apply, repeat with the returned version.
 
 Agree on a starting version with the sales team when establishing opening balances. Version zero replays the full visible history and is appropriate for the demo. A stock count may already reflect earlier sales.
+
+#### Deduct sales in shared Supabase
+
+Install [the SQL function](supabase/post_completed_sale.sql) in the team project using the SQL Editor. It uses `Recipes_top18` to calculate recipe demand, updates `Inventory.current_stock`, and saves a deduction record in the same transaction. It locks affected inventory rows, rejects insufficient stock or unsupported units, and deduplicates by the sales order ID. A status change for a posted order requires reconciliation. The function is callable by the server role.
+
+Use the shared read configuration above for menu and recipe matching. Set `TEAM_SUPABASE_SERVER_KEY` to a server-side Supabase secret key in the sales sync job for applying orders. Preview first, then run with `--apply` from the agreed starting version:
+
+```powershell
+python sales_sync.py orders --after VERSION
+python sales_sync.py orders --after VERSION --apply
+```
+
+Without `--db`, the sales connector uses the shared project. Pass `--db` to use the local workflow. The shared ledger starts empty, so confirm the opening cutoff before applying historical orders, including any sales previously recorded locally.
 
 ## Periodic physical counts
 

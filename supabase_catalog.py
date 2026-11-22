@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -67,6 +67,34 @@ def identifier(value):
 
 def inventory_rows():
     return read_table("Inventory", INVENTORY_COLUMNS, "unique_id")
+
+
+def post_shared_sale(order_id, status, lines):
+    key = os.environ.get("TEAM_SUPABASE_SERVER_KEY", "")
+    if not key.startswith("sb_secret_"):
+        raise InventoryError("Configure TEAM_SUPABASE_SERVER_KEY in the sales sync backend")
+    payload = {"p_order_id": order_id, "p_status": status, "p_lines": lines}
+    request = Request(
+        f"{ORIGIN}/rest/v1/rpc/cafe_inventory_post_sale",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"apikey": key, "Content-Type": "application/json"},
+    )
+    try:
+        with urlopen(request, timeout=15) as reply:
+            result = json.load(reply)
+    except HTTPError as error:
+        try:
+            detail = json.load(error)
+        except ValueError:
+            detail = {}
+        if isinstance(detail, dict) and detail.get("code") == "P0001":
+            raise InventoryError(detail.get("message", "Shared inventory rejected the order")) from None
+        raise InventoryError("Shared write failed. Check the SQL function and backend permissions.") from None
+    except (URLError, OSError, ValueError):
+        raise InventoryError("Shared write result unavailable. Retry with the same order ID.") from None
+    if not isinstance(result, dict) or result.get("status") not in {"posted", "replayed", "skipped"}:
+        raise InventoryError("Unexpected shared write result. Retry with the same order ID.")
+    return result
 
 
 def write_csv(path, headers, rows):

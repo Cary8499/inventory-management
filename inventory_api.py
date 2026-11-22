@@ -71,18 +71,19 @@ def weekly_demand(payload, settings):
         raise InventoryError("No in-scope forecast rows for the selected week")
     daily = {name: str((quantity / 7).quantize(Decimal("0.000000000001")))
              for name, quantity in weekly.items()}
-    return start, daily, included, excluded
+    return start, daily, weekly, included, excluded
 
 
 def evaluate_forecast(database, materials_csv, settings, payload):
-    week, daily, included, excluded = weekly_demand(payload, settings)
+    week, daily, weekly, included, excluded = weekly_demand(payload, settings)
     with transaction(database) as connection:
         bom = {row["item"] for row in connection.execute("SELECT DISTINCT item FROM recipe")}
     unknown = sorted(daily.keys() - bom)
     if unknown:
         raise InventoryError(f"Forecast items missing from BOM: {', '.join(unknown)}")
     result = plan_replenishment(
-        database, materials_csv, {**settings, "daily_menu_sales": daily}, week
+        database, materials_csv, {**settings, "daily_menu_sales": daily}, week,
+        weekly_menu_sales=weekly,
     )
     return {**result, "week_start": week.isoformat(), "calendar_days": 7,
             "matched_items": included, "excluded_items": excluded,

@@ -116,11 +116,14 @@ def configured_catalog(materials_csv, settings):
     return configured, sections["daily_menu_sales"]
 
 
-def plan_replenishment(database, materials_csv, settings, as_of):
+def plan_replenishment(database, materials_csv, settings, as_of, weekly_menu_sales=None):
     """Return ROP advice and identify materials assigned to physical checks."""
     catalog, menu_forecast = configured_catalog(materials_csv, settings)
     with transaction(database) as connection:
         demand, problems = forecast_requirements(connection, menu_forecast)
+        weekly_demand, weekly_problems = ({}, {}) if weekly_menu_sales is None else (
+            forecast_requirements(connection, weekly_menu_sales)
+        )
         inventory = {row["id"]: row for row in connection.execute(
             """SELECT m.id, m.unit, s.quantity FROM material m
                LEFT JOIN stock s ON s.material_id = m.id"""
@@ -134,6 +137,13 @@ def plan_replenishment(database, materials_csv, settings, as_of):
                 "on_hand": stock["quantity"] if stock else None,
                 "status": "no_reorder", "order_packs": 0, "order_quantity": "0",
             }
+            if material in weekly_problems:
+                result["projection_error"] = weekly_problems[material]
+            elif material in weekly_demand:
+                consumption = weekly_demand[material]
+                result["forecast_consumption"] = str(consumption)
+                if result["on_hand"] is not None:
+                    result["projected_on_hand"] = str(Decimal(result["on_hand"]) - consumption)
             try:
                 if stock is None or stock["unit"] != unit:
                     raise InventoryError("Reload the catalog or migrate the inventory unit")

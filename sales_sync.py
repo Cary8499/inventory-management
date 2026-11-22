@@ -1,6 +1,7 @@
 """Preview or import completed orders from the new-sales API."""
 
 import argparse
+from contextlib import nullcontext
 from decimal import Decimal
 import json
 import os
@@ -12,6 +13,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from inventory import InventoryError, post_sale, quantity_in_base_unit, required_text, transaction
+from supabase_catalog import planning_snapshot, post_shared_sale
 
 
 SOURCE = "new-sales"
@@ -109,11 +111,11 @@ def page_orders(page, after):
     return orders, next_after, more
 
 
-def process_page(database, page, after, mapping, apply=False):
+def process_page(database, page, after, mapping, apply=False, shared=False):
     orders, next_after, more = page_orders(page, after)
     recipes = bom_names(database)
     with transaction(database) as connection:
-        posted = {row["order_id"] for row in connection.execute(
+        posted = set() if shared else {row["order_id"] for row in connection.execute(
             "SELECT order_id FROM sale WHERE source = ?", (SOURCE,)
         )}
     results = []
@@ -125,15 +127,20 @@ def process_page(database, page, after, mapping, apply=False):
             if status in PENDING or status == "Cancelled":
                 if identity in posted:
                     raise InventoryError("Previously posted order changed status. Reconcile the original deduction.")
+                if shared and apply:
+                    post_shared_sale(identity, status, [])
                 row["status"] = "skipped"
                 row["sales_status"] = status
             elif status == "Completed":
                 payload = order_payload(order, mapping, recipes)
                 row["lines"] = payload["lines"]
                 if apply:
-                    result = post_sale(database, payload)
-                    row.update(status="replayed" if result["replayed"] else "posted",
-                               movements=result["movements"])
+                    if shared:
+                        row.update(post_shared_sale(identity, status, payload["lines"]))
+                    else:
+                        result = post_sale(database, payload)
+                        row.update(status="replayed" if result["replayed"] else "posted",
+                                   movements=result["movements"])
                 else:
                     row["status"] = "matched"
             else:
@@ -165,7 +172,7 @@ def check_menu(database, response, mapping):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", required=True)
+    parser.add_argument("--db", help="Use a local SQLite database. Omit for shared Supabase.")
     parser.add_argument("--mapping", help="JSON object mapping exact sales names to inventory BOM names")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check-menu")
@@ -178,14 +185,15 @@ def main():
         mapping = json.loads(Path(args.mapping).read_text(encoding="utf-8-sig")) if args.mapping else {}
         if not isinstance(mapping, dict) or any(not isinstance(value, str) for value in mapping.values()):
             raise InventoryError("Mapping must be a JSON object with string values")
-        if args.command == "check-menu":
-            result = check_menu(args.db, read_api("menu"), mapping)
-        else:
-            if args.after < 0:
-                raise InventoryError("--after must be nonnegative")
-            page = (json.loads(Path(args.file).read_text(encoding="utf-8-sig")) if args.file
-                    else read_api("orders", after=args.after, detail=True, limit=100))
-            result = process_page(args.db, page, args.after, mapping, args.apply)
+        with (nullcontext((args.db, None)) if args.db else planning_snapshot()) as (database, _):
+            if args.command == "check-menu":
+                result = check_menu(database, read_api("menu"), mapping)
+            else:
+                if args.after < 0:
+                    raise InventoryError("--after must be nonnegative")
+                page = (json.loads(Path(args.file).read_text(encoding="utf-8-sig")) if args.file
+                        else read_api("orders", after=args.after, detail=True, limit=100))
+                result = process_page(database, page, args.after, mapping, args.apply, shared=not args.db)
         print(json.dumps(result, indent=2))
         return int(result.get("blocked", False))
     except (ValueError, OSError, KeyError, sqlite3.Error) as error:
