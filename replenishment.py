@@ -18,6 +18,7 @@ STRATEGIES = {
     "Periodic Review (P-Model)": "periodic",
     "Visual Red Line": "red_line",
     "Visual Two-Bin": "two_bin",
+    "Make to Order (MTO)": "mto",
 }
 
 
@@ -151,6 +152,8 @@ def plan_replenishment(database, materials_csv, settings, as_of, weekly_menu_sal
                     result["status"] = "check_on_physical_count"
                 elif strategy in {"red_line", "two_bin"}:
                     result["status"] = "employee_visual_check"
+                elif strategy == "mto":
+                    result["status"] = "made_to_order"
                 elif strategy == "rop":
                     daily = demand.get(material)
                     if "daily_demand" in parameters:
