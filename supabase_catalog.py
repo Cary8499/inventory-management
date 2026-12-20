@@ -26,7 +26,16 @@ POLICIES = {
     "periodic": "Periodic Review (P-Model)",
     "red_line": "Visual Red Line",
     "two_bin": "Visual Two-Bin",
+    "mto": "Make to Order (MTO)",
 }
+# Codes stored in the live Inventory.replenishment_model column.
+POLICY_CODES = {"ROP": "rop", "P": "periodic", "REDLINE": "red_line", "TWOBIN": "two_bin", "MTO": "mto"}
+
+
+def policy_label(value):
+    code = (value or "").strip()
+    key = POLICY_CODES.get(code.upper(), code.lower())
+    return POLICIES.get(key, code)
 
 
 class SupabaseUnavailable(OSError):
@@ -122,7 +131,7 @@ def planning_snapshot():
         material_id = identifier(row["unique_id"])
         policy = row["replenishment_model"]
         materials.append((material_id, row["ingredient_name"], row["unit"], row["pack_qty"],
-                          row["lead_time_days"], shelf_days(row), POLICIES.get(policy, policy)))
+                          row["lead_time_days"], shelf_days(row), policy_label(policy)))
         if row["current_stock"] is not None:
             stock.append((material_id, row["current_stock"]))
     if len({row[0] for row in materials}) != len(materials):

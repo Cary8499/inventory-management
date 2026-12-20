@@ -2,6 +2,25 @@
 
 Read shared cafe inventory, deduct completed sales, and plan replenishment with Supabase. The local workflow supports demos and physical counts in SQLite. The project requires Python 3.8 or later and uses the standard library.
 
+## Current status (2026-12-17)
+
+The team portal ([`santiagovelasquezchang/team-portal`](https://github.com/santiagovelasquezchang/team-portal)) now runs the live inventory workflow inside the team Supabase project. This repository provides the replenishment planner, the forecast evaluation logic, and a local SQLite workflow for demos and testing.
+
+| Workflow | Live implementation (portal, Supabase) | This repository |
+| --- | --- | --- |
+| Completed-sale deduction | Trigger `counter_orders_inventory` calls `inventory_apply_order` and records `sale`, `sale_undo`, and `skipped` entries in `inventory_ledger`. Enabled by `cafe_settings.inventory_deduct_on`, which is on. Verified with test order `TEST-INV-261217`. | Local SQLite deduction for demos. `supabase/post_completed_sale.sql` is superseded and should not be installed. |
+| Physical counts | Portal count page (`inventory_api` action `count`) writes `Inventory.current_stock` and the ledger. | Local SQLite counts for demos. |
+| Scanner | `stock_scan` writes `stock_products`. `stock_products.ingredient_id` holds the barcode mapping. | The `potato_api` adapter is kept for reference. The live portal uses `stock_scan` instead. |
+| Online inventory service | Portal `inventory_api` | The Python HTTP API runs locally only and will not be deployed. |
+| Replenishment planning | Not in the portal | `replenishment.py` and `POST /v1/replenishment/evaluate` read `Inventory` and `Recipes_top18`. Live `replenishment_model` codes (`ROP`, `P`, `REDLINE`, `TWOBIN`, `MTO`) are mapped to planner policies. |
+
+Decisions as of 2026-12-17:
+
+- Lettuce is counted by the head. Ham & Cheese Sandwich uses 0.0667 head per serving, an estimate of about 15 sandwiches per head.
+- Opening balances come from one physical count of the 54 recipe ingredients, entered on the portal count page.
+- All 18 forecast items match `Recipes_top18` through `forecast_item`. Other menu items have no BOM yet.
+- Make-to-order (MTO) materials are labeled `made_to_order` by the planner.
+
 ## For teammates
 
 Inventory operations are available through Python functions and CLI commands. The sales and scanner connectors call the upstream HTTPS APIs.
@@ -13,14 +32,14 @@ Inventory operations are available through Python functions and CLI commands. Th
 | Submit a manual physical count | `stock_count.py manual COUNT_ID MATERIAL_ID QUANTITY UNIT` | Material ID, actual count, and inventory base unit |
 | Preview and submit a scanner count | `stock_count.py scanner-preview`, then `stock_count.py submit` | Scanner read key, barcode-to-material mappings, and a verified physical count |
 | Check replenishment | `replenishment.py` | Current stock, forecast, and policy settings for ROP materials |
-| Read inventory and evaluate a weekly forecast remotely | `GET /v1/stock` and `POST /v1/replenishment/evaluate` | Deployed inventory API base URL and bearer token |
+| Read inventory and evaluate a weekly forecast | `GET /v1/stock` and `POST /v1/replenishment/evaluate` on a local API process | Bearer token. For live stock reads, use the portal's `inventory_api` |
 
 ### API quick reference
 
 | Integration | Interface | Access |
 | --- | --- | --- |
 | New Sales | `POST /rest/v1/rpc/cafe_api` with the `menu` or `orders` action. Inventory matches completed orders against its BOM. | Supabase project origin, publishable key, and a read-only `ck_r_…` key from the sales project owner |
-| Stock Scanner | `POST /rest/v1/rpc/potato_api` with the `product` action. Inventory prepares a count preview from the returned balances. | Supabase project origin, publishable key, and a read-only scanner API key |
+| Stock Scanner | `POST /rest/v1/rpc/potato_api` with the `product` action. Inventory prepares a count preview from the returned balances. The live portal records scans with `stock_scan` instead. | Supabase project origin, publishable key, and a read-only scanner API key |
 | Local inventory | `inventory.post_sale(database, order_dict)`, `stock_count.post_count(database, materials_csv, settings, count)`, and `replenishment.plan_replenishment(database, materials_csv, settings, as_of)` | Local Python process and access to the inventory SQLite database |
 | Inventory HTTP API | `GET /v1/stock` for balances and `POST /v1/replenishment/evaluate` for forecast-based alerts | Inventory API base URL and `Authorization: Bearer <token>` |
 
@@ -40,7 +59,7 @@ python inventory_api.py --settings local/supabase-replenishment.json
 
 The settings file uses the same format as the [local example](examples/replenishment.json). For shelf life expressed as a range, set `shelf_life_days` in the server's per-material overrides if the team has agreed on a planning value. The API uses exact whole-day values when available and leaves range text intact in Supabase.
 
-The shared connection reads inventory and recipes. Completed-sales deductions can post to the shared database through the SQL function below. Manual and scanner count submissions use the local SQLite workflow.
+The shared connection reads inventory and recipes. The portal posts completed-sale deductions and physical counts to the shared database (see [Current status](#current-status-2026-12-17)). This repository's count submissions use the local SQLite workflow.
 
 The forecasting project writes a weekly [forecast CSV](https://github.com/santiagovelasquezchang/bakery-demand-forecasting/blob/main/src/run_forecast.py). The dashboard or forecast job can read current cafe inventory and submit that CSV to evaluate replenishment using the same inventory database and BOM.
 
@@ -69,7 +88,7 @@ $body = @{ week_start = '2026-11-23'; forecast_csv = (Get-Content -Raw examples/
 Invoke-RestMethod "$base/v1/replenishment/evaluate" -Method Post -Headers $headers -ContentType 'application/json' -Body $body
 ```
 
-The server listens on loopback. For teammates on another machine, deploy it behind an HTTPS reverse proxy on the approved team host and share the HTTPS base URL and bearer token through separate channels. Keep the token in the calling backend or forecast job.
+The server listens on loopback and is intended for local use. The team decided not to deploy it. The portal's `inventory_api` is the online inventory service. Keep the token in the calling process.
 
 ## Sales integration
 
@@ -101,9 +120,11 @@ Without `--file`, the `orders` command reads one live API page. Without `--apply
 
 Agree on a starting version with the sales team when establishing opening balances. Version zero replays the full visible history and is appropriate for the demo. A stock count may already reflect earlier sales.
 
-#### Deduct sales in shared Supabase
+#### Deduct sales in shared Supabase (superseded)
 
-Install [the SQL function](supabase/post_completed_sale.sql) in the team project using the SQL Editor. It uses `Recipes_top18` to calculate recipe demand, updates `Inventory.current_stock`, and saves a deduction record in the same transaction. It locks affected inventory rows, rejects insufficient stock or unsupported units, and deduplicates by the sales order ID. A status change for a posted order requires reconciliation. The function is callable by the server role.
+> The portal's `inventory_apply_order` trigger now deducts completed sales in the team project. Do not install this function. The section below documents the earlier design.
+
+[The SQL function](supabase/post_completed_sale.sql) was designed for the SQL Editor. It uses `Recipes_top18` to calculate recipe demand, updates `Inventory.current_stock`, and saves a deduction record in the same transaction. It locks affected inventory rows, rejects insufficient stock or unsupported units, and deduplicates by the sales order ID. A status change for a posted order requires reconciliation. The function is callable by the server role.
 
 Use the shared read configuration above for menu and recipe matching. Set `TEAM_SUPABASE_SERVER_KEY` to a server-side Supabase secret key in the sales sync job for applying orders. Preview first, then run with `--apply` from the agreed starting version:
 
@@ -168,6 +189,7 @@ The planner reads the active BOM and current stock from SQLite, and policy, pack
 | Periodic Review (P-Model) | Staff submits a physical count below the configured threshold | Staff reviews the low-stock alert |
 | Visual Red Line | Staff checks the shelf marker | Managed on site |
 | Visual Two-Bin | Staff checks the reserve bin | Managed on site |
+| Make to Order (MTO) | Ordered when needed | Labeled `made_to_order` |
 
 Inventory position is on-hand stock plus the open purchase quantity entered as `on_order` (zero when omitted). Recommendations round up to whole packs. With a positive demand estimate and a known shelf life, the planner caps the recommendation at the number of packs expected to sell through before expiry, accounting for estimated stock at receipt. Shelf-life ranges use the lower bound. This calculation uses aggregate balances and a constant daily forecast. Batch expiry dates require separate tracking. When the cap rules out a full pack, the report returns `pack_exceeds_shelf_life_limit`.
 
@@ -176,7 +198,7 @@ Inventory position is on-hand stock plus the open purchase quantity entered as `
 - **Material master and BOM.** Run `load-catalog` with the revised CSV pair before planning. Pass the same material master to `--materials`. Existing stock and posted sales are kept. Material ID or base-unit changes require an explicit inventory migration. Policy-only edits in the master take effect the next time the planner reads it.
 - **Sales forecast.** Set `daily_menu_sales` to expected daily units by exact BOM menu name. Include every applicable menu item for a complete forecast. The planner expands those rates through the BOM and sums shared materials. Use a per-material `daily_demand` override for supplies or when a direct forecast is available. Quantities use the material's base unit.
 - **Policy parameters.** Set shared assumptions in `defaults` and individual overrides in `materials`, keyed by material ID. Configure `safety_stock_days` or a fixed `safety_stock` and `order_cycle_days` for ROP. Set `count_threshold` in each periodic material's base unit.
-- **Policy overrides and supplier terms.** Override `strategy` using `rop`, `periodic`, `red_line`, or `two_bin`. Override `pack_quantity`, `lead_time_days`, and `shelf_life_days` as supplier terms change.
+- **Policy overrides and supplier terms.** Override `strategy` using `rop`, `periodic`, `red_line`, `two_bin`, or `mto`. Override `pack_quantity`, `lead_time_days`, and `shelf_life_days` as supplier terms change.
 - **Input gaps.** Missing counts, parameters, or required unit conversions produce `needs_input` for ROP. The planner labels periodic items `check_on_physical_count` and visual items `employee_visual_check`.
 
 ## Data model and deduction rules
@@ -198,6 +220,6 @@ Inventory position is on-hand stock plus the open purchase quantity entered as `
 
 All BOM material IDs resolve within their own catalog. Each pair has positive recipe quantities, unique material IDs, and unique menu-item/material combinations. The cafe BOM uses 52 of the 131 master records.
 
-- **Lettuce (`RM-VG14`).** Ham & Cheese Sandwich uses 1 oz per serving, while inventory counts heads. Confirm usable ounces per head or align the units before posting this item. The other 21 unit differences in the team BOM are supported oz-to-lb conversions.
+- **Lettuce (`RM-VG14`).** Resolved on 2026-12-17. The shared `Recipes_top18` uses 0.0667 head per Ham & Cheese Sandwich, matching the inventory unit. The CSV BOM above still lists 1 oz. The other 21 unit differences in the team BOM are supported oz-to-lb conversions.
 - **Ingredient choices.** Some recipe rows describe alternatives under a single material ID. For example, Nutella Croissant deducts dulce de leche, Bombon deducts dulce de leche even though the row also mentions condensed milk, and Ham & Cheese Sandwich deducts mozzarella even though the row also mentions Swiss. Confirm the ingredients actually used for these items and the bread or pastry options for the breakfast, ham, turkey, and chicken salad sandwiches. Deductions follow the material ID.
 - **Source selection.** The separate beverage catalog uses different IDs and packaging rules. For example, its Espresso includes a 12 oz cup and lid, while the team catalog specifies a 4 oz cup. This project uses the team catalog's schema.
