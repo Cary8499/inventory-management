@@ -1,3 +1,3 @@
 # Project context
 
-Before working on the cafe, read `PROJECT_MEMORY.md` in the repository root and follow its scope, references, and workflow boundaries. Later corrections from the user take precedence over the saved context.
+Read `README.md` for scope and workflow boundaries before changing the code. Keep keys, project identifiers, and business details out of the repository; configure them through environment variables.

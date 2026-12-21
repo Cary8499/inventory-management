@@ -4,7 +4,7 @@ Read shared cafe inventory, deduct completed sales, and plan replenishment with 
 
 ## Current status (2026-12-17)
 
-The team portal ([`santiagovelasquezchang/team-portal`](https://github.com/santiagovelasquezchang/team-portal)) now runs the live inventory workflow inside the team Supabase project. This repository provides the replenishment planner, the forecast evaluation logic, and a local SQLite workflow for demos and testing.
+The team portal, maintained in a separate teammate repository, now runs the live inventory workflow inside the team Supabase project. This repository provides the replenishment planner, the forecast evaluation logic, and a local SQLite workflow for demos and testing.
 
 | Workflow | Live implementation (portal, Supabase) | This repository |
 | --- | --- | --- |
@@ -51,7 +51,7 @@ See the [New Sales API](https://github.com/abhishekroushan1441/new-sales/blob/ma
 
 The inventory HTTP API defaults to the team's Supabase project. Stock comes from `public."Inventory"`. Forecast evaluation joins `public."Recipes_top18".ingredient_id` to `public."Inventory".unique_id` and reads the recipe amount from `qty_per_item` in `usage_unit`. Configure inventory overrides by `unique_id` in shared mode. Forecast coverage follows `Recipes_top18`.
 
-Set `TEAM_SUPABASE_PUBLISHABLE_KEY` in the server environment. If table reads require a signed-in Supabase user, also set `TEAM_SUPABASE_USER_ACCESS_TOKEN` to that user's valid access token. Both tables must be visible to that identity. A table with no visible rows returns HTTP 503. The teammate-facing `INVENTORY_API_TOKEN` is separate.
+Set `TEAM_SUPABASE_URL` to the team Supabase HTTPS origin and `TEAM_SUPABASE_PUBLISHABLE_KEY` in the server environment. If table reads require a signed-in Supabase user, also set `TEAM_SUPABASE_USER_ACCESS_TOKEN` to that user's valid access token. Both tables must be visible to that identity. A table with no visible rows returns HTTP 503. The teammate-facing `INVENTORY_API_TOKEN` is separate.
 
 ```powershell
 python inventory_api.py --settings local/supabase-replenishment.json

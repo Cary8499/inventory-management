@@ -15,7 +15,6 @@ from urllib.request import Request, urlopen
 from inventory import InventoryError, initialize, load_catalog, load_opening_stock
 
 
-ORIGIN = "https://YOUR_PROJECT_REF.supabase.co"
 INVENTORY_COLUMNS = (
     "unique_id,ingredient_name,unit,current_stock,shelf_life_text,shelf_life_days,"
     "pack_qty,lead_time_days,replenishment_model"
@@ -42,11 +41,19 @@ class SupabaseUnavailable(OSError):
     pass
 
 
+def supabase_origin():
+    origin = os.environ.get("TEAM_SUPABASE_URL", "").rstrip("/")
+    if not origin.startswith("https://"):
+        raise SupabaseUnavailable("Set TEAM_SUPABASE_URL to the team Supabase HTTPS origin")
+    return origin
+
+
 def read_table(table, columns, order):
     key = os.environ.get("TEAM_SUPABASE_PUBLISHABLE_KEY")
     token = os.environ.get("TEAM_SUPABASE_USER_ACCESS_TOKEN")
     if not key:
         raise SupabaseUnavailable("Set TEAM_SUPABASE_PUBLISHABLE_KEY")
+    origin = supabase_origin()
     headers = {"apikey": key, "Accept": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
@@ -54,7 +61,7 @@ def read_table(table, columns, order):
     while True:
         query = urlencode({"select": columns, "order": order, "limit": 200, "offset": len(rows)})
         try:
-            with urlopen(Request(f"{ORIGIN}/rest/v1/{table}?{query}", headers=headers), timeout=15) as reply:
+            with urlopen(Request(f"{origin}/rest/v1/{table}?{query}", headers=headers), timeout=15) as reply:
                 page = json.load(reply, parse_float=Decimal)
         except (URLError, OSError, ValueError):
             raise SupabaseUnavailable(f"Unable to read Supabase table {table}") from None
@@ -82,9 +89,13 @@ def post_shared_sale(order_id, status, lines):
     key = os.environ.get("TEAM_SUPABASE_SERVER_KEY", "")
     if not key.startswith("sb_secret_"):
         raise InventoryError("Configure TEAM_SUPABASE_SERVER_KEY in the sales sync backend")
+    try:
+        origin = supabase_origin()
+    except SupabaseUnavailable as error:
+        raise InventoryError(str(error)) from None
     payload = {"p_order_id": order_id, "p_status": status, "p_lines": lines}
     request = Request(
-        f"{ORIGIN}/rest/v1/rpc/cafe_inventory_post_sale",
+        f"{origin}/rest/v1/rpc/cafe_inventory_post_sale",
         data=json.dumps(payload).encode("utf-8"),
         headers={"apikey": key, "Content-Type": "application/json"},
     )
